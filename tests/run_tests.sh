@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2016  # A && ok || bad is the assertion style; stubs are single-quoted on purpose
-# End-to-end tests of bin/deploy against a throwaway project laid out like fullstackfs
+# End-to-end tests of bin/deploy against throwaway projects
 # (backend/ Python + Alembic, frontend/ Angular), with stand-ins for systemctl, sudo, curl,
 # pg_dump, npm and npx on PATH. Nothing outside a temp folder is touched.
 #
@@ -55,7 +55,7 @@ git add -A && git commit -qm initial && git push -q origin main
 
 git clone -q "$TMP/origin.git" "$TMP/server"
 APP="$TMP/server"
-echo 'DATABASE_URL="postgresql+asyncpg://app:p%40ss@db.example.us-east-1.rds.amazonaws.com:5432/fullstackfs?ssl=require"' >"$APP/.env"
+echo 'DATABASE_URL="postgresql+asyncpg://app:p%40ss@db.example.us-east-1.rds.amazonaws.com:5432/myapp?ssl=require"' >"$APP/.env"
 mkdir -p "$APP/backend/.venv/bin" "$APP/backend/uploads"
 printf '#!/usr/bin/env bash\necho "venv-python $*" >>"$CALLS_LOG"\n' >"$APP/backend/.venv/bin/python"
 printf '#!/usr/bin/env bash\necho "venv-pip $*" >>"$CALLS_LOG"\n' >"$APP/backend/.venv/bin/pip"
@@ -65,7 +65,7 @@ echo photo >"$APP/backend/uploads/a.jpg"
 CONF="$TMP/sample.conf"
 sed -e "s|^APP_DIR=.*|APP_DIR=$APP|" -e "s|^BACKUP_DIR=.*|BACKUP_DIR=$TMP/backups|" \
   -e 's|^BACKUP_KEEP=.*|BACKUP_KEEP=2|' -e '/^HEALTH_TIMEOUT=/d' -e 's|^BRANCH=.*|BRANCH=main|' \
-  "$ROOT/examples/fullstackfs.conf" >"$CONF"
+  "$ROOT/examples/python-angular.conf" >"$CONF"
 echo "LOCK_FILE=$TMP/deploy.lock" >>"$CONF"
 
 push() { # push FILE CONTENT MESSAGE
@@ -76,12 +76,12 @@ deploy() { : >"$LOG"; OUT="$("$DEPLOY" --config "$CONF" "$@" 2>&1)" && RC=0 || R
 echo "1. First deploy (--full): everything runs"
 deploy --full --no-backup
 [ "$RC" = 0 ] || bad "exit code $RC"
-has "Restarting fullstackfs" "restart step"
+has "Restarting myapp" "restart step"
 OUT="$(cat "$LOG")"
 has "venv-pip install --quiet -r $APP/backend/requirements.txt" "installs Python packages"
 has "venv-python -m alembic upgrade head" "migrates"
-has "systemctl restart fullstackfs" "systemctl called"
-has "curl -fsS --max-time 2 http://127.0.0.1:5080/api/health" "health check"
+has "systemctl restart myapp" "systemctl called"
+has "curl -fsS --max-time 2 http://127.0.0.1:8000/api/health" "health check"
 has "npx ng build --output-path dist/frontend-next" "builds into a temp folder"
 [ -f "$APP/frontend/dist/frontend/browser/index.html" ] && ok "build swapped in" || bad "no build at dist/frontend"
 [ ! -d "$TMP/backups" ] && ok "--no-backup took no backup" || bad "backup dir created"
@@ -94,11 +94,11 @@ deploy --dry-run
 [ "$RC" = 0 ] || bad "exit code $RC"
 has "[dry-run] git merge --ff-only" "merge only printed"
 has "Backup (migrations changed)" "backup planned because migrations changed"
-has "[dry-run] pg_dump -h db.example.us-east-1.rds.amazonaws.com -p 5432 -U app -d fullstackfs" "pg_dump of the RDS URL from .env"
+has "[dry-run] pg_dump -h db.example.us-east-1.rds.amazonaws.com -p 5432 -U app -d myapp" "pg_dump of the RDS URL from .env"
 hasnt "p@ss" "password not printed"
 has "[dry-run] tar -czf" "uploads archive planned"
 has "alembic upgrade head" "migration planned"
-has "[dry-run] sudo systemctl restart fullstackfs" "restart planned"
+has "[dry-run] sudo systemctl restart myapp" "restart planned"
 has "npx ng build --output-path dist/frontend-next" "build planned"
 has "Dry run: would deploy" "summary"
 [ "$(git -C "$APP" rev-parse HEAD)" = "$before" ] && ok "checkout not moved" || bad "HEAD moved in dry run"
@@ -109,9 +109,9 @@ deploy
 [ "$RC" = 0 ] || bad "exit code $RC"
 has "To roll back the code: git -C $APP reset --hard" "rollback command printed"
 has "To restore the database: pg_restore" "restore command printed"
-ls "$TMP/backups/db/"fullstackfs-*.dump >/dev/null 2>&1 && ok "database dump saved" || bad "no dump"
-ls "$TMP/backups/files/"fullstackfs-*.tar.gz >/dev/null 2>&1 && ok "uploads archived" || bad "no archive"
-grep -q backend/uploads/a.jpg <<<"$(tar -tzf "$TMP/backups/files/"fullstackfs-*.tar.gz)" && ok "archive has the uploads" || bad "archive content"
+ls "$TMP/backups/db/"myapp-*.dump >/dev/null 2>&1 && ok "database dump saved" || bad "no dump"
+ls "$TMP/backups/files/"myapp-*.tar.gz >/dev/null 2>&1 && ok "uploads archived" || bad "no archive"
+grep -q backend/uploads/a.jpg <<<"$(tar -tzf "$TMP/backups/files/"myapp-*.tar.gz)" && ok "archive has the uploads" || bad "archive content"
 OUT="$(cat "$LOG")"
 has "PGPASSWORD=p@ss PGSSLMODE=require" "URL-decoded password and sslmode passed via env"
 [ "$(grep -n pg_dump "$LOG" | cut -d: -f1)" -lt "$(grep -n alembic "$LOG" | cut -d: -f1)" ] && ok "backup before migration" || bad "order"
@@ -136,7 +136,7 @@ sed -i.bak 's/^BACKUP_ON=.*/BACKUP_ON=always/' "$CONF"
 deploy
 [ "$RC" = 0 ] || bad "exit code $RC"
 has "Backup (before deploy)" "BACKUP_ON=always backs up"
-[ "$(find "$TMP/backups/db" -name 'fullstackfs-*' | wc -l | tr -d ' ')" = 2 ] && ok "retention kept 2 dumps" || bad "retention"
+[ "$(find "$TMP/backups/db" -name 'myapp-*' | wc -l | tr -d ' ')" = 2 ] && ok "retention kept 2 dumps" || bad "retention"
 sed -i.bak 's/^BACKUP_ON=.*/BACKUP_ON=migrate/' "$CONF"
 
 echo "6. Nothing new: nothing to do"

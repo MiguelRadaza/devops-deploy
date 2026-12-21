@@ -17,9 +17,7 @@ Supported stacks, combinable in one repo (e.g. `STACKS="python node"`):
 - **node**: Angular / React / Vite builds (static, or a Node server with `NODE_IS_SERVICE=true`)
 - **laravel**: Composer, Vite assets, `artisan migrate --force`, `artisan optimize`, queue restart, PHP-FPM reload
 
-Modeled on [devops-laravel](https://github.com/kingtech-solutions-io/devops-laravel) (helpers, per-app
-config files, a builder per app type) and on the `deploy.sh` of fullstackfs-tools, whose safety
-checks it keeps:
+Safety built in:
 
 - **one deploy at a time** per app (a `flock` lock)
 - **refuses to deploy over uncommitted changes** to tracked files on the server
@@ -29,8 +27,8 @@ checks it keeps:
 - **a health check after the restart**, with the service's journal printed if it fails
 - **a rollback command printed** at the end (and a database restore command when migrations ran)
 
-Unlike devops-laravel, deploys happen **in place** in the git checkout (no `releases/` folders and
-symlink switch). That is what fullstackfs already does, and it works for any stack.
+Deploys happen **in place** in the git checkout (no `releases/` folders and symlink switch), so the
+same flow works for any stack.
 
 ## Layout
 
@@ -42,7 +40,7 @@ lib/git.sh                 fast-forward pull, change detection
 lib/backup.sh              pg_dump / mysqldump / tar, retention, S3 upload
 lib/service.sh             systemd restart/reload, health check, hooks
 stacks/{python,node,laravel}.sh
-examples/                  fullstackfs.conf, laravel.conf, deploy.conf.example (every setting)
+examples/                  python-angular.conf, laravel.conf, deploy.conf.example (every setting)
 apps/                      server-local configs (git-ignored), used by `deploy <app>`
 tests/run_tests.sh         end-to-end tests with stand-in commands
 ```
@@ -53,14 +51,13 @@ Choose one of the two setups.
 
 ### A. One copy per server in `/opt/devops` (recommended)
 
-Every app on the server shares one toolkit, and each app's config lives on the server. This is the
-devops-laravel model.
+Every app on the server shares one toolkit, and each app's config lives on the server.
 
 ```bash
-sudo git clone git@github.com:<org>/devops-deploy.git /opt/devops
+sudo git clone git@github.com:<owner>/devops-deploy.git /opt/devops
 sudo ln -s /opt/devops/bin/deploy /usr/local/bin/deploy
-sudo cp /opt/devops/examples/fullstackfs.conf /opt/devops/apps/fullstackfs.conf   # then edit it
-deploy fullstackfs --dry-run
+sudo cp /opt/devops/examples/python-angular.conf /opt/devops/apps/myapp.conf   # then edit it
+deploy myapp --dry-run
 ```
 
 Update the toolkit with `sudo git -C /opt/devops pull`.
@@ -70,7 +67,7 @@ Update the toolkit with `sudo git -C /opt/devops pull`.
 The toolkit version is pinned with the app, and the config is committed in the repo.
 
 ```bash
-git submodule add git@github.com:<org>/devops-deploy.git devops
+git submodule add git@github.com:<owner>/devops-deploy.git devops
 cp devops/examples/deploy.conf.example deploy.conf    # edit, then commit both
 ```
 
@@ -83,13 +80,13 @@ loaded into memory before anything runs, so a deploy that updates the submodule 
 
 - The deploy user can `git fetch` the repo (a deploy key) and owns the checkout.
 - The deploy user can run `systemctl` for its services without a password, for example in
-  `/etc/sudoers.d/fullstackfs`:
+  `/etc/sudoers.d/myapp`:
   ```
-  ubuntu ALL=(root) NOPASSWD: /usr/bin/systemctl restart fullstackfs, /usr/bin/systemctl reload nginx
+  ubuntu ALL=(root) NOPASSWD: /usr/bin/systemctl restart myapp, /usr/bin/systemctl reload nginx
   ```
 - For backups: `postgresql-client-16` (the `pg_dump` major version must be at least the server's;
   RDS PostgreSQL 16 needs 16+) or `mysql-client`, plus the `aws` CLI if uploading to S3. Create the
-  backup folder once: `sudo install -d -o ubuntu /var/backups/fullstackfs`.
+  backup folder once: `sudo install -d -o ubuntu /var/backups/myapp`.
 
 ## Configuration
 
@@ -100,11 +97,11 @@ in it: database credentials are read from the app's `.env` when a backup runs.
 The config used is, in order: `deploy <app>` → `apps/<app>.conf` (or `$DEVOPS_APPS_DIR/<app>.conf`),
 `--config FILE`, `$DEPLOY_CONFIG`, then `./deploy.conf`.
 
-fullstackfs ([`examples/fullstackfs.conf`](examples/fullstackfs.conf)):
+A Python API with an Angular frontend ([`examples/python-angular.conf`](examples/python-angular.conf)):
 
 ```bash
-APP_NAME=fullstackfs
-APP_DIR=/opt/fullstackfs
+APP_NAME=myapp
+APP_DIR=/opt/myapp
 BRANCH=main
 STACKS="python node"           # backend first: the API restarts before the frontend builds
 
@@ -115,15 +112,15 @@ NODE_DIR=frontend
 NODE_BUILD_CMD="npx ng build --output-path {out}"
 NODE_DIST=dist/frontend
 
-SERVICES=fullstackfs
-HEALTH_URL=http://127.0.0.1:5080/api/health
+SERVICES=myapp
+HEALTH_URL=http://127.0.0.1:8000/api/health
 
 BACKUP_ENABLED=true
-BACKUP_DIR=/var/backups/fullstackfs
+BACKUP_DIR=/var/backups/myapp
 BACKUP_KEEP=10
 BACKUP_PATHS="backend/uploads"
 DB_URL_VAR=DATABASE_URL        # read from .env; postgresql+asyncpg://...rds.amazonaws.com/...?ssl=require
-# BACKUP_S3_URI=s3://kingtech-backups/fullstackfs
+# BACKUP_S3_URI=s3://my-backups/myapp
 ```
 
 Laravel ([`examples/laravel.conf`](examples/laravel.conf)):
@@ -162,7 +159,7 @@ When backups are on:
   A failed upload only warns, because the local copy exists.
 - **Failure:** if the backup fails, the deploy stops before migrating (`BACKUP_REQUIRED=true`).
 
-Take a backup without deploying: `deploy fullstackfs --backup-only`.
+Take a backup without deploying: `deploy myapp --backup-only`.
 
 ## Usage
 
@@ -176,7 +173,7 @@ deploy [APP | --config FILE] [options]
   --dry-run, -n   fetch and print the plan; change nothing
 ```
 
-From your machine: `ssh ubuntu@<server> deploy fullstackfs`.
+From your machine: `ssh ubuntu@<server> deploy myapp`.
 
 `--dry-run` fetches the remote branch and prints every command a real deploy would run (the
 migration, backup, restart and build), without moving the checkout or running any of them.
@@ -192,22 +189,12 @@ are bash commands run in `APP_DIR`, with `OLD_REV` and `NEW_REV` set. For exampl
 The deploy prints the exact command:
 
 ```
-To roll back the code: git -C /opt/fullstackfs reset --hard 1a2b3c4 && /opt/devops/bin/deploy --config ... --full
+To roll back the code: git -C /opt/myapp reset --hard 1a2b3c4 && /opt/devops/bin/deploy --config ... --full
 ```
 
 If migrations ran, first roll the database back (run your down-migrations, or restore the backup
 with the printed `pg_restore` / `mysql` command). Otherwise the old code starts against the new schema,
 and `alembic upgrade head` can't find the newer revision.
-
-## Migrating fullstackfs to this toolkit
-
-1. On the new us-east-1 server, clone the toolkit to `/opt/devops` (setup A) and copy
-   `examples/fullstackfs.conf` to `/opt/devops/apps/fullstackfs.conf`.
-2. Set `DATABASE_URL` in `/opt/fullstackfs/.env` to the RDS endpoint
-   (`postgresql+asyncpg://user:pass@<rds-endpoint>:5432/fullstackfs?ssl=require`), and install
-   `postgresql-client-16`.
-3. Run `deploy fullstackfs --dry-run`, then `deploy fullstackfs --full`.
-4. The old `deploy.sh` in the app repo can stay as a fallback or be removed.
 
 ## Tests
 
@@ -215,7 +202,7 @@ and `alembic upgrade head` can't find the newer revision.
 tests/run_tests.sh
 ```
 
-These tests build throwaway fullstackfs-like and Laravel-like repos in a temp folder, put stand-ins
+These tests build throwaway Python + Angular and Laravel repos in a temp folder, put stand-ins
 for `systemctl`, `sudo`, `curl`, `pg_dump`, `npm`, `npx` and `composer` on `PATH`, and check full,
 incremental, dry-run, backup/retention and failure deploys (dirty tree, lock, diverged history,
 failed build, failed health check). Lint with `shellcheck -x bin/deploy lib/*.sh stacks/*.sh tests/*.sh`.
