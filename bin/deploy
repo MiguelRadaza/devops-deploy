@@ -10,6 +10,7 @@
 #   --backup         take a backup this time, even if BACKUP_ENABLED=false
 #   --no-backup      skip backups this time, even if BACKUP_ENABLED=true
 #   --backup-only    take a backup now and exit (no pull)
+#   --init           first-time setup: create a deploy key for REPO, then clone it into APP_DIR
 #   --dry-run        fetch and print the plan; change nothing
 #   -h, --help       show this help
 set -euo pipefail
@@ -37,6 +38,8 @@ source "$TOOLKIT_ROOT/lib/git.sh"
 source "$TOOLKIT_ROOT/lib/backup.sh"
 # shellcheck source=lib/service.sh
 source "$TOOLKIT_ROOT/lib/service.sh"
+# shellcheck source=lib/init.sh
+source "$TOOLKIT_ROOT/lib/init.sh"
 # shellcheck source=stacks/laravel.sh
 source "$TOOLKIT_ROOT/stacks/laravel.sh"
 # shellcheck source=stacks/python.sh
@@ -44,10 +47,10 @@ source "$TOOLKIT_ROOT/stacks/python.sh"
 # shellcheck source=stacks/node.sh
 source "$TOOLKIT_ROOT/stacks/node.sh"
 
-usage() { sed -n '2,15p' "$DEPLOY_CMD" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$DEPLOY_CMD"; }
 
 main() {
-  FULL=0 FORCE_RESTART=0 DRY_RUN=0 BACKUP_OVERRIDE='' BACKUP_ONLY=0
+  FULL=0 FORCE_RESTART=0 DRY_RUN=0 BACKUP_OVERRIDE='' BACKUP_ONLY=0 INIT=0 APP_ARG=''
   RESTART_NEEDED=0 DID_WORK=0 OLD_REV='' NEW_REV=''
   local want='' arg
   while [ $# -gt 0 ]; do
@@ -60,10 +63,11 @@ main() {
       --backup) BACKUP_OVERRIDE=true ;;
       --no-backup) BACKUP_OVERRIDE=false ;;
       --backup-only) BACKUP_ONLY=1 ;;
+      --init) INIT=1 ;;
       --dry-run | -n) DRY_RUN=1 ;;
       -h | --help) usage; exit 0 ;;
       -*) fail "Unknown option: $arg (see --help)." ;;
-      *) [ -z "$want" ] || fail "Only one app or config can be given."; want="$arg" ;;
+      *) [ -z "$want" ] || fail "Only one app or config can be given."; want="$arg"; APP_ARG="$arg" ;;
     esac
     shift
   done
@@ -71,6 +75,11 @@ main() {
 
   load_config "$(find_config "$want")"
   [ -z "$BACKUP_OVERRIDE" ] || BACKUP_ENABLED="$BACKUP_OVERRIDE"
+
+  if [ "$INIT" = 1 ]; then
+    init_app
+    exit 0
+  fi
 
   title "Deploying $APP_NAME ($APP_DIR)$([ "$DRY_RUN" = 1 ] && echo ' [dry run: nothing will change]')"
   info "Config: $CONFIG_FILE"

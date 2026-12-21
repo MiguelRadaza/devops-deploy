@@ -39,6 +39,7 @@ lib/config.sh              config discovery, defaults, validation
 lib/git.sh                 fast-forward pull, change detection
 lib/backup.sh              pg_dump / mysqldump / tar, retention, S3 upload
 lib/service.sh             systemd restart/reload, health check, hooks
+lib/init.sh                --init: deploy key, SSH alias, first clone
 stacks/{python,node,laravel}.sh
 examples/                  python-angular.conf, laravel.conf, deploy.conf.example (every setting)
 apps/                      server-local configs (git-ignored), used by `deploy <app>`
@@ -53,14 +54,19 @@ Choose one of the two setups.
 
 Every app on the server shares one toolkit, and each app's config lives on the server.
 
+Run these as the deploy user (e.g. `ubuntu`). The clone uses HTTPS, which needs no SSH key; under
+`sudo`, an SSH clone would use root's keys and fail with `Permission denied (publickey)`.
+
 ```bash
-sudo git clone git@github.com:<owner>/devops-deploy.git /opt/devops
+cd /opt
+sudo git clone https://github.com/<owner>/devops-deploy.git /opt/devops
+sudo chown -R "$USER:$USER" /opt/devops
 sudo ln -s /opt/devops/bin/deploy /usr/local/bin/deploy
-sudo cp /opt/devops/examples/python-angular.conf /opt/devops/apps/myapp.conf   # then edit it
-deploy myapp --dry-run
+cp /opt/devops/examples/python-angular.conf /opt/devops/apps/myapp.conf   # then edit it
 ```
 
-Update the toolkit with `sudo git -C /opt/devops pull`.
+Then set up the app itself (see [First-time setup](#first-time-setup-of-an-app)), and update the
+toolkit later with `git -C /opt/devops pull`.
 
 ### B. As a git submodule of the project
 
@@ -75,6 +81,40 @@ On the server, run `/opt/<app>/devops/bin/deploy` from the app folder (it picks 
 or pass `--config /opt/<app>/deploy.conf`. `git submodule update --init` must be run once after the
 first clone; later deploys update submodules themselves (`SUBMODULES=auto`). The whole toolkit is
 loaded into memory before anything runs, so a deploy that updates the submodule can't break itself.
+
+### First-time setup of an app
+
+`deploy <app> --init` gets the app's code onto the server. It works in two runs:
+
+1. **First run:** creates an SSH deploy key for this app (`~/.ssh/deploy_<app>`), adds an SSH alias
+   for it (`github.com-<app>` in `~/.ssh/config`), records the Git host's key in `known_hosts`, and
+   prints the public key with a link to the repo's deploy-key page:
+   ```
+   deploy myapp --init
+   ```
+   Add the key there (read-only is enough).
+2. **Second run:** checks that the key can read the repo, then clones `REPO` into `APP_DIR`, creating
+   the folder with `sudo` if needed and owned by you. It prints what's left: create `.env`, create
+   the backup folder, check the systemd unit.
+   ```
+   deploy myapp --init
+   ```
+3. **First deploy:** `deploy myapp --full`.
+
+The config needs `REPO` and `APP_DIR`:
+
+```bash
+APP_DIR=/opt/myapp
+REPO=git@github.com:owner/myapp.git
+```
+
+Each app gets its own key and alias because GitHub accepts a deploy key on one repository only, so
+several apps can live on one server. The clone's remote is `git@github.com-<app>:owner/myapp.git`,
+so later deploys use the same key. Run `--init` as the deploy user, not with `sudo`, so the key and
+the checkout belong to that user. An `https://` `REPO` (a public repo) skips the key step. Running
+`--init` again on a set-up app is harmless.
+
+`--init` doesn't create the systemd unit, the nginx site or the database; set those up once by hand.
 
 ### Server prerequisites
 
@@ -170,6 +210,7 @@ deploy [APP | --config FILE] [options]
   --backup        take a backup this time, even if BACKUP_ENABLED=false
   --no-backup     skip backups this time, even if BACKUP_ENABLED=true
   --backup-only   take a backup now and exit (no pull)
+  --init          first-time setup: create a deploy key for REPO, then clone it into APP_DIR
   --dry-run, -n   fetch and print the plan; change nothing
 ```
 
@@ -205,5 +246,5 @@ tests/run_tests.sh
 These tests build throwaway Python + Angular and Laravel repos in a temp folder, put stand-ins
 for `systemctl`, `sudo`, `curl`, `pg_dump`, `npm`, `npx` and `composer` on `PATH`, and check full,
 incremental, dry-run, backup/retention and failure deploys (dirty tree, lock, diverged history,
-failed build, failed health check). Lint with `shellcheck -x bin/deploy lib/*.sh stacks/*.sh tests/*.sh`.
+failed build, failed health check) and the two `--init` runs (deploy key, then clone). Lint with `shellcheck -x bin/deploy lib/*.sh stacks/*.sh tests/*.sh`.
 The scripts avoid bash 4+ features, so the tests also run on macOS's bash 3.2.

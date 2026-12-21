@@ -3,7 +3,8 @@
 # quote values with spaces. Secrets don't belong here: database credentials are read from .env.
 
 # --- Project -------------------------------------------------------------------------------
-# APP_DIR=<folder of this file>    # the git checkout on the server
+# APP_DIR=<folder of this file>    # the git checkout on the server (required for --init)
+# REPO=                            # git URL that --init clones: git@github.com:owner/repo.git
 # APP_NAME=<basename of APP_DIR>   # used for lock and backup file names
 # BRANCH=                          # empty = the branch checked out on the server
 # REMOTE=origin

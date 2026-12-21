@@ -31,9 +31,19 @@ load_config() {
   source "$CONFIG_FILE"
 
   # --- Project -----------------------------------------------------------------------------
+  APP_DIR_FROM_CONFIG=0
+  # shellcheck disable=SC2034  # read by lib/init.sh
+  [ -z "${APP_DIR:-}" ] || APP_DIR_FROM_CONFIG=1
   : "${APP_DIR:=$(dirname "$CONFIG_FILE")}"
-  APP_DIR="$(cd "$APP_DIR" 2>/dev/null && pwd)" || fail "APP_DIR does not exist: $APP_DIR"
+  if [ -d "$APP_DIR" ]; then
+    APP_DIR="$(cd "$APP_DIR" && pwd)"
+  elif [ "${INIT:-0}" = 1 ]; then
+    case "$APP_DIR" in /*) ;; *) fail "APP_DIR must be an absolute path: $APP_DIR" ;; esac
+  else
+    fail "APP_DIR does not exist: $APP_DIR (first time? run with --init)"
+  fi
   : "${APP_NAME:=$(basename "$APP_DIR")}"
+  : "${REPO:=}"                   # git URL, used by --init to clone (git@github.com:owner/repo.git)
   : "${BRANCH:=}"                 # empty = the branch checked out on the server
   : "${REMOTE:=origin}"
   : "${STACKS:=}"                 # space separated, in order: laravel python node

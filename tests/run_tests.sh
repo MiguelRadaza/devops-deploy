@@ -208,5 +208,41 @@ has "[dry-run] sudo systemctl reload php8.3-fpm" "PHP-FPM reload"
 OUT="$("$DEPLOY" --config "$LVCONF" --dry-run 2>&1)" || true
 hasnt "mysqldump" "BACKUP_ENABLED=false: no backup without --backup"
 
+echo "10. --init: deploy key on the first run, clone on the second"
+export HOME="$TMP/home"
+mkdir -p "$HOME" "$TMP/sshroot/owner"
+ln -s "$TMP/origin.git" "$TMP/sshroot/owner/myapp.git"
+stub ssh '[ "${SSH_DENY:-0}" = 0 ] || { echo "Permission denied (publickey)." >&2; exit 255; }
+for a; do last="$a"; done
+echo "ssh $*" >>"$CALLS_LOG"
+cd "$SSH_ROOT" && eval "$last"'
+stub ssh-keyscan 'echo "$3 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"'
+export SSH_ROOT="$TMP/sshroot"
+NEWAPP="$TMP/srv/myapp"
+INITCONF="$TMP/init.conf"
+sed -e "s|^APP_DIR=.*|APP_DIR=$NEWAPP|" -e 's|^REPO=.*|REPO=git@fakehost:owner/myapp.git|' \
+  -e "s|^BACKUP_DIR=.*|BACKUP_DIR=$TMP/init-backups|" "$ROOT/examples/python-angular.conf" >"$INITCONF"
+: >"$LOG"; OUT="$(SSH_DENY=1 "$DEPLOY" --config "$INITCONF" --init 2>&1)" && RC=0 || RC=$?
+[ "$RC" = 0 ] || bad "exit code $RC"
+[ -f "$HOME/.ssh/deploy_myapp" ] && [ -f "$HOME/.ssh/deploy_myapp.pub" ] && ok "deploy key created" || bad "no key"
+has "$(cut -d' ' -f1-2 "$HOME/.ssh/deploy_myapp.pub")" "public key printed"
+has "ADD THIS KEY" "tells you to add it"
+has "--init" "tells you to run again"
+grep -q '^Host fakehost-myapp$' "$HOME/.ssh/config" && ok "per-app SSH alias" || bad "no alias"
+grep -q 'IdentityFile .*deploy_myapp' "$HOME/.ssh/config" && ok "alias uses the app key" || bad "alias key"
+grep -q '^fakehost ' "$HOME/.ssh/known_hosts" && ok "host key recorded" || bad "known_hosts"
+[ ! -e "$NEWAPP" ] && ok "nothing cloned before access works" || bad "cloned too early"
+: >"$LOG"; OUT="$("$DEPLOY" --config "$INITCONF" --init 2>&1)" && RC=0 || RC=$?
+[ "$RC" = 0 ] || bad "exit code $RC"
+has "Access OK." "access checked"
+[ -f "$NEWAPP/backend/alembic.ini" ] && ok "repo cloned into APP_DIR" || bad "no clone"
+[ "$(git -C "$NEWAPP" remote get-url origin)" = "git@fakehost-myapp:owner/myapp.git" ] && ok "remote uses the alias" || bad "remote url"
+has "Create $NEWAPP/.env" "next step: .env"
+has "--full" "next step: first deploy"
+[ "$(grep -c '^Host fakehost-myapp$' "$HOME/.ssh/config")" = 1 ] && ok "alias not duplicated" || bad "alias duplicated"
+OUT="$("$DEPLOY" --config "$INITCONF" --init 2>&1)" && RC=0 || RC=$?
+[ "$RC" = 0 ] || bad "exit code $RC"
+has "already a git checkout" "third run is harmless"
+
 echo
 echo "All $pass checks passed."
