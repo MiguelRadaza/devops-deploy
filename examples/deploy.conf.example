@@ -1,0 +1,73 @@
+# Every setting with its default. Copy to your project as deploy.conf (or to
+# /opt/devops/apps/<name>.conf) and keep only what you change. The file is bash: KEY=value,
+# quote values with spaces. Secrets don't belong here: database credentials are read from .env.
+
+# --- Project -------------------------------------------------------------------------------
+# APP_DIR=<folder of this file>    # the git checkout on the server
+# APP_NAME=<basename of APP_DIR>   # used for lock and backup file names
+# BRANCH=                          # empty = the branch checked out on the server
+# REMOTE=origin
+STACKS="python node"               # required; any of: laravel python node, in the order to run them
+# DEPLOY_USER=                     # refuse to run as any other user
+# REQUIRED_FILES=".env"            # must exist before deploying ("" = none)
+# SUBMODULES=auto                  # auto | true | false: git submodule update after pulling
+
+# --- Services and health ---------------------------------------------------------------------
+# SERVICES=                        # systemd units to restart when server code changed
+# RELOAD_SERVICES=                 # systemd units to reload instead (php8.3-fpm, nginx)
+# RESTART_CMD=                     # custom restart command (pm2 reload app, supervisorctl ...)
+# SUDO=sudo                        # "" if the deploy user may run systemctl without sudo
+# HEALTH_URL=                      # checked after a restart; empty = no check
+# HEALTH_TIMEOUT=30
+
+# --- Hooks (bash, run in APP_DIR; OLD_REV and NEW_REV are set) -------------------------------
+# HOOK_AFTER_PULL=
+# HOOK_BEFORE_MIGRATE=
+# HOOK_AFTER_DEPLOY=
+
+# --- Python stack ------------------------------------------------------------------------------
+# PY_DIR=.
+# PY_BIN=python3
+# PY_VENV=.venv                    # relative to PY_DIR
+# PY_REQUIREMENTS=requirements.txt
+# PY_INSTALL_CMD=                  # e.g. ".venv/bin/pip install -e ." ; empty = pip install -r
+# PY_MIGRATE_CMD=auto              # auto = alembic upgrade head if alembic.ini exists; "" = none
+# PY_MIGRATIONS=auto               # folder whose changes count as schema changes
+# PY_WATCH=$PY_DIR                 # changes here restart SERVICES
+
+# --- Node stack --------------------------------------------------------------------------------
+# NODE_DIR=.
+# NODE_INSTALL_CMD="npm ci --no-audit --no-fund --loglevel=error"
+# NODE_BUILD_CMD="npm run build"   # with {out}: built into a temp folder and swapped into NODE_DIST
+# NODE_DIST=                       # relative to NODE_DIR, e.g. dist/frontend
+# NODE_WATCH=$NODE_DIR
+# NODE_IS_SERVICE=false            # true = a Node server: build, then restart SERVICES
+
+# --- Laravel stack -----------------------------------------------------------------------------
+# LARAVEL_DIR=.
+# PHP_BIN=php
+# COMPOSER_INSTALL_CMD="composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress"
+# LARAVEL_NPM=auto                 # build Vite assets when package.json exists
+# LARAVEL_NPM_INSTALL_CMD="npm ci --no-audit --no-fund --loglevel=error"
+# LARAVEL_NPM_BUILD_CMD="npm run build"
+# LARAVEL_MIGRATE_CMD="php artisan migrate --force"   # "" = never migrate
+# LARAVEL_MIGRATIONS=database/migrations
+# LARAVEL_OPTIMIZE_CMD="php artisan optimize"
+# LARAVEL_QUEUE_RESTART=true
+# LARAVEL_MAINTENANCE=false
+# LARAVEL_WATCH=$LARAVEL_DIR
+
+# --- Backups -----------------------------------------------------------------------------------
+BACKUP_ENABLED=false               # override per run with --backup / --no-backup
+# BACKUP_ON=migrate                # migrate = only when migration files changed | always
+# BACKUP_DIR=/var/backups/$APP_NAME
+# BACKUP_KEEP=7                    # newest copies kept on the server, per kind (db, files)
+# BACKUP_PATHS=                    # folders to tar, relative to APP_DIR ("backend/uploads storage/app")
+# BACKUP_S3_URI=                   # s3://bucket/prefix ; needs the aws CLI and an instance role
+# BACKUP_S3_ARGS=                  # e.g. "--sse AES256 --storage-class STANDARD_IA"
+# BACKUP_REQUIRED=true             # stop the deploy when the backup fails
+# DB_ENGINE=auto                   # auto (from the URL / DB_CONNECTION) | postgres | mysql | none
+# DB_URL=                          # set only if the URL isn't in DB_ENV_FILE
+# DB_ENV_FILE=.env
+# DB_ENV_STYLE=url                 # url = one URL variable | laravel = DB_HOST, DB_DATABASE, ...
+# DB_URL_VAR=DATABASE_URL

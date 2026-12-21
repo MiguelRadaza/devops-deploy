@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# deploy: pull a project's latest code on the server and redo only what changed
+# (dependencies, backup, migrations, build, service restart, health check).
+#
+# Usage: deploy [APP | --config FILE] [options]
+#   APP              name of a config in <toolkit>/apps/APP.conf (or $DEVOPS_APPS_DIR)
+#   --config FILE    config file (default: $DEPLOY_CONFIG, then ./deploy.conf)
+#   --full           redo every step even if nothing changed (first deploy, hand edits)
+#   --restart        restart the services even without code changes (e.g. after editing .env)
+#   --backup         take a backup this time, even if BACKUP_ENABLED=false
+#   --no-backup      skip backups this time, even if BACKUP_ENABLED=true
+#   --backup-only    take a backup now and exit (no pull)
+#   --dry-run        fetch and print the plan; change nothing
+#   -h, --help       show this help
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/..
+
+# Resolve the toolkit folder, following symlinks (/usr/local/bin/deploy -> /opt/devops/bin/deploy).
+_src="${BASH_SOURCE[0]}"
+while [ -h "$_src" ]; do
+  _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+  _src="$(readlink "$_src")"
+  case "$_src" in /*) ;; *) _src="$_dir/$_src" ;; esac
+done
+TOOLKIT_ROOT="$(cd -P "$(dirname "$_src")/.." && pwd)"
+DEPLOY_CMD="$TOOLKIT_ROOT/bin/deploy"
+
+# Everything is read into memory before main runs, so a pull that updates this toolkit (as a
+# submodule) can't break the deploy halfway through.
+# shellcheck source=lib/helpers.sh
+source "$TOOLKIT_ROOT/lib/helpers.sh"
+# shellcheck source=lib/config.sh
+source "$TOOLKIT_ROOT/lib/config.sh"
+# shellcheck source=lib/git.sh
+source "$TOOLKIT_ROOT/lib/git.sh"
+# shellcheck source=lib/backup.sh
+source "$TOOLKIT_ROOT/lib/backup.sh"
+# shellcheck source=lib/service.sh
+source "$TOOLKIT_ROOT/lib/service.sh"
+# shellcheck source=stacks/laravel.sh
+source "$TOOLKIT_ROOT/stacks/laravel.sh"
+# shellcheck source=stacks/python.sh
+source "$TOOLKIT_ROOT/stacks/python.sh"
+# shellcheck source=stacks/node.sh
+source "$TOOLKIT_ROOT/stacks/node.sh"
+
+usage() { sed -n '2,15p' "$DEPLOY_CMD" | sed 's/^# \{0,1\}//'; }
+
+main() {
+  FULL=0 FORCE_RESTART=0 DRY_RUN=0 BACKUP_OVERRIDE='' BACKUP_ONLY=0
+  RESTART_NEEDED=0 DID_WORK=0 OLD_REV='' NEW_REV=''
+  local want='' arg
+  while [ $# -gt 0 ]; do
+    arg="$1"
+    case "$arg" in
+      --config) [ $# -ge 2 ] || fail "--config needs a file."; want="$2"; shift ;;
+      --config=*) want="${arg#*=}" ;;
+      --full) FULL=1 ;;
+      --restart) FORCE_RESTART=1 ;;
+      --backup) BACKUP_OVERRIDE=true ;;
+      --no-backup) BACKUP_OVERRIDE=false ;;
+      --backup-only) BACKUP_ONLY=1 ;;
+      --dry-run | -n) DRY_RUN=1 ;;
+      -h | --help) usage; exit 0 ;;
+      -*) fail "Unknown option: $arg (see --help)." ;;
+      *) [ -z "$want" ] || fail "Only one app or config can be given."; want="$arg" ;;
+    esac
+    shift
+  done
+  export DRY_RUN FULL FORCE_RESTART
+
+  load_config "$(find_config "$want")"
+  [ -z "$BACKUP_OVERRIDE" ] || BACKUP_ENABLED="$BACKUP_OVERRIDE"
+
+  title "Deploying $APP_NAME ($APP_DIR)$([ "$DRY_RUN" = 1 ] && echo ' [dry run: nothing will change]')"
+  info "Config: $CONFIG_FILE"
+  # shellcheck disable=SC2153  # BACKUP_ON comes from the config
+  info "Stacks: $STACKS | Backups: $(is_true "$BACKUP_ENABLED" && echo "on ($BACKUP_ON)" || echo off)"
+
+  if [ -n "$DEPLOY_USER" ] && [ "$(id -un)" != "$DEPLOY_USER" ]; then
+    fail "Run this as $DEPLOY_USER (e.g. sudo -u $DEPLOY_USER $DEPLOY_CMD ...), not $(id -un)."
+  fi
+
+  cd "$APP_DIR"
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "$APP_DIR is not a git checkout."
+  take_lock
+
+  if [ "$BACKUP_ONLY" = 1 ]; then
+    OLD_REV="$(git rev-parse HEAD)"
+    backup_run "manual" || fail "Backup failed."
+    restore_hint
+    exit 0
+  fi
+
+  local f
+  for f in $REQUIRED_FILES; do
+    [ -e "$(abs_path "$f")" ] || fail "$(abs_path "$f") is missing; the app needs it."
+  done
+  check_clean_tree
+  pull_code
+  run_hook after-pull "$HOOK_AFTER_PULL"
+
+  local s
+  for s in $STACKS; do "${s}_install"; done
+
+  # Backup before anything touches the database.
+  local schema=0
+  for s in $STACKS; do
+    if "${s}_schema_changed"; then schema=1; fi
+  done
+  if is_true "$BACKUP_ENABLED"; then
+    if [ "$schema" = 1 ] || { [ "$BACKUP_ON" = always ] && any_change; } || [ "$BACKUP_OVERRIDE" = true ]; then
+      if ! backup_run "$([ "$schema" = 1 ] && echo 'migrations changed' || echo 'before deploy')"; then
+        if is_true "$BACKUP_REQUIRED"; then
+          fail "Backup failed, so nothing was migrated or restarted. Use --no-backup to deploy anyway."
+        fi
+        warn "Backup failed; continuing because BACKUP_REQUIRED=false."
+      fi
+    else
+      info "No migration changes; skipping the backup (BACKUP_ON=$BACKUP_ON)."
+    fi
+  fi
+
+  [ "$schema" = 0 ] || run_hook before-migrate "$HOOK_BEFORE_MIGRATE"
+  for s in $STACKS; do "${s}_migrate"; done
+  for s in $STACKS; do "${s}_prepare"; done
+
+  if [ "$RESTART_NEEDED" = 1 ] || [ "$FORCE_RESTART" = 1 ]; then
+    restart_services
+    wait_healthy
+    DID_WORK=1
+  fi
+
+  for s in $STACKS; do "${s}_build"; done
+  run_hook after-deploy "$HOOK_AFTER_DEPLOY"
+
+  step "Done"
+  [ "$DID_WORK" = 1 ] || info "Nothing needed rebuilding or restarting."
+  if [ "$DRY_RUN" = 1 ]; then
+    info "Dry run: would deploy $(git log -1 --format='%h %s' "$NEW_REV")."
+  else
+    info "Deployed $(git log -1 --format='%h %s')."
+  fi
+  if [ "$OLD_REV" != "$NEW_REV" ]; then
+    echo "To roll back the code: git -C $APP_DIR reset --hard $(git rev-parse --short "$OLD_REV") && $DEPLOY_CMD --config $CONFIG_FILE --full"
+    if [ "$schema" = 1 ]; then
+      echo "Migrations ran: roll the database back first (restore the backup or run your down-migrations)."
+      restore_hint
+    fi
+  fi
+}
+
+main "$@"
+exit
